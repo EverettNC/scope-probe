@@ -1,7 +1,6 @@
-# scope-probe — public drop for SUPERSCOPE
+# Folded into SUPERSCOPE
 
-Not a second product. This repo is the ungated page she opens and the command file the page polls.
+This repo is retired.
 
-House: **[SUPERSCOPE](https://github.com/EverettNC/SUPERSCOPE)**
-Live: https://yorkie-probe.vercel.app
-
+Everything lives in **[EverettNC/SUPERSCOPE](https://github.com/EverettNC/SUPERSCOPE)**.
+Live probe: https://yorkie-probe.vercel.app
