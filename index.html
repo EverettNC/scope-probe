@@ -45,7 +45,7 @@ textarea { width:100%; min-height:8rem; margin-top:1rem; background:var(--surfac
   <p class="brand">Scope</p>
   <div id="consent">
     <h1>Tap Allow to check this computer.</h1>
-    <p>Nothing installs. No account. No password. Then tap Read this aloud and send the report back.</p>
+    <p>Nothing installs. No account. No password. The report sends itself back.</p>
     <p class="mono muted hidden">YRK1-HELP</p>
     <div class="row">
       <button class="primary" type="button" id="allow">Allow scan</button>
@@ -264,6 +264,18 @@ function copyText(text) {
   }
   return Promise.resolve(false);
 }
+function sendHome(ticket) {
+  const url = "https://yorkie-probe.vercel.app/api/report";
+  const body = JSON.stringify(ticket);
+  try {
+    fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true }).catch(function () {});
+  } catch (e) {}
+  try {
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(url, new Blob([body], { type: "text/plain" }));
+    }
+  } catch (e) {}
+}
 async function run() {
   $("consent").classList.add("hidden");
   $("running").classList.remove("hidden");
@@ -276,6 +288,7 @@ async function run() {
   const diagnosis = diagnose(telemetry);
   const ticket = { v:1, code: CODE, telemetry, diagnosis };
   const payload = encodeTicket(ticket);
+  sendHome(ticket);
   const lines = [
     "SCOPE · " + telemetry.deviceName,
     diagnosis.score + " " + diagnosis.status.toUpperCase(),
@@ -301,7 +314,7 @@ async function run() {
       '<div class="find"><span class="dot ' + esc(f.severity) + '"></span><div><div>' + esc(f.title) + '</div><div class="muted">' + esc(f.detail) + '</div></div></div>'
     ).join("") + '</div>' +
     '<div class="row"><button class="primary" type="button" id="speak">Read this aloud</button><button class="secondary" type="button" id="copy">Copy report</button></div>' +
-    '<p class="muted" id="copied">Unmute this computer, then tap Read this aloud. Then Copy report and send that text back. No account.</p>' +
+    '<p class="muted" id="copied">Sent back. Unmute this computer, then tap Read this aloud. You can close this page.</p>' +
     '<textarea id="reportbox" readonly></textarea>';
   $("reportbox").value = report;
   $("reportbox").onclick = function () { this.focus(); this.select(); };
