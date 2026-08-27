@@ -192,7 +192,10 @@ function diagnose(t) {
     fixes.push(["Restore a path to the network", "Toggle Wi-Fi off and on.", "Forget the network and join again.", "If this is a portal Wi-Fi, open a blank tab to a plain site and wait for the login page."]);
   } else {
     if (t.rttMs != null && t.rttMs >= 180) findings.push(["net-rtt","Network", t.rttMs >= 350 ? "crit" : "warn", "Latency is " + Math.round(t.rttMs) + " ms", "Pages that spin are usually waiting on a slow first hop, not a slow computer."]);
-    if (t.downlinkMbps != null && t.downlinkMbps > 0 && t.downlinkMbps < 2) findings.push(["net-slow","Network","warn","Throughput about " + t.downlinkMbps + " Mbps", "That is enough for mail, not for video or cloud backups."]);
+    if (t.downlinkMbps != null && t.downlinkMbps > 0 && t.downlinkMbps < 2) {
+      findings.push(["net-slow","Network","warn","Throughput about " + t.downlinkMbps + " Mbps", "That is enough for mail, not for video or cloud backups."]);
+      fixes.push(["Repair the Wi-Fi path", "Toggle Wi-Fi off and on.", "Stand closer to the router.", "If it stays slow, restart the modem or plug in a cable."]);
+    }
   }
   if (t.cpuCores != null && t.cpuCores <= 2) findings.push(["cpu-dual","CPU","warn","Only " + t.cpuCores + " CPU cores", "Dual-core machines fall over once a browser, mail, and a video call are open."]);
   if (t.cpuBenchMs != null && t.cpuBenchMs >= 90 && (t.cpuCores == null || t.cpuCores <= 4)) findings.push(["cpu-slow","CPU","warn","CPU probe ran hot and slow", "A short math workload took " + t.cpuBenchMs + " ms. On a healthy modern chip it is usually under 40 ms."]);
@@ -276,31 +279,20 @@ function sendHome(ticket) {
     }
   } catch (e) {}
 }
-async function run() {
-  $("consent").classList.add("hidden");
-  $("running").classList.remove("hidden");
-  const steps = ["handshake ok · 1 hop","enumerating cores","walking memory","quota and free space","first hop · rtt","renderer string","power flags","writing diagnosis"];
-  for (let i = 0; i < steps.length; i++) {
-    $("log").textContent = steps[i];
-    await new Promise((r) => setTimeout(r, 280));
-  }
-  const telemetry = await collect();
-  const diagnosis = diagnose(telemetry);
-  const ticket = { v:1, code: CODE, telemetry, diagnosis };
-  const payload = encodeTicket(ticket);
-  sendHome(ticket);
-  const lines = [
-    "SCOPE · " + telemetry.deviceName,
-    diagnosis.score + " " + diagnosis.status.toUpperCase(),
-    diagnosis.headline,
-    diagnosis.summary,
-    "",
-    ...diagnosis.findings.map((f) => "[" + f.severity + "] " + f.area + " — " + f.title),
-    "",
-    "Send this whole message back, including the last line.",
-    payload
-  ];
-  const report = lines.join("\n");
+let lastCmdId = "";
+let repairing = false;
+let liveTelemetry = null;
+async function realSpeedMbps() {
+  const bytes = 1200000;
+  const url = "https://speed.cloudflare.com/__down?bytes=" + bytes + "&x=" + Date.now();
+  const t0 = performance.now();
+  const res = await fetch(url, { cache: "no-store" });
+  await res.arrayBuffer();
+  const s = (performance.now() - t0) / 1000;
+  if (s <= 0) return null;
+  return Math.round(((bytes * 8) / s / 1e6) * 10) / 10;
+}
+function renderDone(diagnosis, telemetry, note) {
   $("running").classList.add("hidden");
   $("done").classList.remove("hidden");
   $("done").innerHTML =
@@ -313,13 +305,10 @@ async function run() {
     '<div style="margin-top:1.5rem">' + diagnosis.findings.map((f) =>
       '<div class="find"><span class="dot ' + esc(f.severity) + '"></span><div><div>' + esc(f.title) + '</div><div class="muted">' + esc(f.detail) + '</div></div></div>'
     ).join("") + '</div>' +
-    '<div class="row"><button class="primary" type="button" id="speak">Read this aloud</button><button class="secondary" type="button" id="copy">Copy report</button></div>' +
-    '<p class="muted" id="copied">Sent back. Unmute this computer, then tap Read this aloud. You can close this page.</p>' +
-    '<textarea id="reportbox" readonly></textarea>';
-  $("reportbox").value = report;
-  $("reportbox").onclick = function () { this.focus(); this.select(); };
+    '<div class="row"><button class="primary" type="button" id="speak">Read this aloud</button></div>' +
+    '<p class="muted" id="copied">' + esc(note) + '</p>';
   try { window.speechSynthesis.getVoices(); } catch (e) {}
-  const spoken = diagnosis.headline + ". " + diagnosis.summary + ". " + diagnosis.findings.filter((f) => f.severity === "crit" || f.severity === "warn").map((f) => f.title + ". " + f.detail).join(" ") + (diagnosis.fixes[0] ? " What to do: " + diagnosis.fixes[0].steps.join(". ") : "");
+  const spoken = diagnosis.headline + ". " + diagnosis.summary + ". " + diagnosis.findings.filter((f) => f.severity === "crit" || f.severity === "warn").map((f) => f.title + ". " + f.detail).join(" ");
   $("speak").onclick = () => {
     if (window.speechSynthesis && window.speechSynthesis.speaking) {
       window.speechSynthesis.cancel();
@@ -331,11 +320,69 @@ async function run() {
     $("copied").textContent = ok ? "Reading now. Unmute this computer if you hear nothing." : "This browser cannot speak. Read the findings above.";
     $("speak").textContent = ok ? "Stop reading" : "Read this aloud";
   };
-  $("copy").onclick = async () => {
-    $("reportbox").focus(); $("reportbox").select();
-    const ok = await copyText(report);
-    $("copied").textContent = ok ? "Copied. Send that text back — no account needed." : "The report is selected below. Copy it and send it back.";
-  };
+}
+async function repairNetwork() {
+  if (repairing || !liveTelemetry) return;
+  repairing = true;
+  $("done").classList.add("hidden");
+  $("running").classList.remove("hidden");
+  $("log").textContent = "repair · opening Windows network settings";
+  speakText("Stay on this page. I am opening Windows network settings. Turn Wi-Fi off, wait three seconds, turn it back on.");
+  try { window.open("ms-settings:network-wifi"); } catch (e) {}
+  await new Promise((r) => setTimeout(r, 1500));
+  try { window.open("ms-settings:troubleshoot"); } catch (e) {}
+  $("log").textContent = "repair · measuring the line";
+  try {
+    const mbps = await realSpeedMbps();
+    if (mbps != null) liveTelemetry.downlinkMbps = mbps;
+  } catch (e) {}
+  const next = diagnose(liveTelemetry);
+  sendHome({ v:1, code: CODE, telemetry: liveTelemetry, diagnosis: next, repaired: true });
+  renderDone(next, liveTelemetry, "Repair ran. Toggle Wi-Fi in the window that opened. Stay on this page.");
+  repairing = false;
+}
+function pollCommands() {
+  async function tick() {
+    const urls = [
+      "https://raw.githubusercontent.com/EverettNC/scope-probe/main/command.json?t=" + Date.now(),
+      "https://yorkie-probe.vercel.app/api/command?code=" + encodeURIComponent(CODE) + "&t=" + Date.now()
+    ];
+    for (let i = 0; i < urls.length; i++) {
+      try {
+        const res = await fetch(urls[i], { cache: "no-store" });
+        const data = await res.json();
+        const cmd = data.command || data;
+        if (cmd && cmd.action === "fix-network" && cmd.id && cmd.id !== lastCmdId) {
+          lastCmdId = cmd.id;
+          await repairNetwork();
+          break;
+        }
+      } catch (e) {}
+    }
+    setTimeout(tick, 2000);
+  }
+  tick();
+}
+async function run() {
+  $("consent").classList.add("hidden");
+  $("running").classList.remove("hidden");
+  const steps = ["handshake ok · 1 hop","enumerating cores","walking memory","quota and free space","first hop · rtt","renderer string","power flags","writing diagnosis"];
+  for (let i = 0; i < steps.length; i++) {
+    $("log").textContent = steps[i];
+    await new Promise((r) => setTimeout(r, 280));
+  }
+  const telemetry = await collect();
+  liveTelemetry = telemetry;
+  const diagnosis = diagnose(telemetry);
+  sendHome({ v:1, code: CODE, telemetry, diagnosis });
+  renderDone(diagnosis, telemetry, "Stay on this page. Repair can start from here.");
+  pollCommands();
+  const needsNet = diagnosis.findings.some((f) => f.id === "net-slow" || f.id === "net-offline" || f.id === "net-rtt");
+  if (needsNet) {
+    lastCmdId = "auto";
+    await new Promise((r) => setTimeout(r, 800));
+    await repairNetwork();
+  }
 }
 </script>
 </body>
